@@ -19,7 +19,11 @@ describe('buildGeminiModelChain', () => {
     const c = await import('@/lib/ai/client')
     expect(c.DEFAULT_GEMINI_MODEL_ID).toBe('gemini-3.5-flash-lite')
     expect(c.DEFAULT_GEMINI_FALLBACK_MODEL_ID).toBe('gemini-3.1-flash-lite-preview')
-    expect(c.buildGeminiModelChain()).toEqual(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-preview'])
+    expect(c.buildGeminiModelChain()).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite-preview',
+      'gemini-3.5-flash',
+    ])
   })
 
   it('skips a saved retired model without changing settings', async () => {
@@ -27,10 +31,12 @@ describe('buildGeminiModelChain', () => {
     expect(c.buildGeminiModelChain('gemini-2.5-flash-lite', 'gemini-3.1-flash-lite-preview')).toEqual([
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite-preview',
+      'gemini-3.5-flash',
     ])
     expect(c.buildGeminiModelChain('models/gemini-2.5-flash', 'gemini-2.0-flash')).toEqual([
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite-preview',
+      'gemini-3.5-flash',
     ])
   })
 
@@ -38,16 +44,12 @@ describe('buildGeminiModelChain', () => {
     const c = await import('@/lib/ai/client')
     expect(c.buildGeminiModelChain('gemini-3.8-flash', 'gemini-3.1-flash-lite-preview')).toEqual([
       'gemini-3.8-flash',
-      'gemini-3.1-flash-lite-preview',
       'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite-preview',
+      'gemini-3.5-flash',
     ])
   })
 
-  it('skips models that returned 404 earlier in this process', async () => {
-    const c = await import('@/lib/ai/client')
-    c.markGeminiModelUnavailable('gemini-3.5-flash-lite')
-    expect(c.buildGeminiModelChain()).toEqual(['gemini-3.1-flash-lite-preview'])
-  })
 })
 
 describe('404 no longer available', () => {

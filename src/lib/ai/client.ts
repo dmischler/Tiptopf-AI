@@ -114,11 +114,14 @@ export const RETIRED_GEMINI_MODEL_IDS = new Set([
   'gemini-2.5-flash-lite',
 ])
 
-/** Built-in last resort after the configured primary and fallback models. */
-export const BUILTIN_GEMINI_FALLBACK_MODEL_IDS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-preview']
-
-// Models that answered 404 during this process lifetime.
-const unavailableGeminiModels = new Set<string>()
+/**
+ * Standard Gemini fallback order after the user's chosen model (InflaBasket v0.8.0 style).
+ */
+export const BUILTIN_GEMINI_FALLBACK_MODEL_IDS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash',
+]
 
 function normalizeGeminiModelId(modelId: string) {
   return modelId.trim().replace(/^models\//i, '').toLowerCase()
@@ -128,31 +131,24 @@ export function isRetiredGeminiModel(modelId: string) {
   return RETIRED_GEMINI_MODEL_IDS.has(normalizeGeminiModelId(modelId))
 }
 
-export function markGeminiModelUnavailable(modelId: string) {
-  unavailableGeminiModels.add(normalizeGeminiModelId(modelId))
-}
-
 /**
- * Ordered, de-duplicated list of Gemini models to try: configured primary,
- * configured fallback, then built-in fallbacks. Retired models and models that
- * already returned 404 in this process are skipped. If everything is skipped,
- * the default model is used so there is always at least one attempt.
+ * Ordered, de-duplicated list of Gemini models to try: the user's chosen model,
+ * then gemini-3.5-flash-lite, gemini-3.1-flash-lite-preview and gemini-3.5-flash.
+ * Retired ids (e.g. a saved gemini-2.5-flash-lite) are skipped at runtime without
+ * changing the stored settings. The configured fallback setting is only used when
+ * it is not retired and not already in the list; it is tried after the built-ins.
  */
 export function buildGeminiModelChain(primary?: string, fallback?: string): string[] {
-  const configuredPrimary = resolveGeminiModelId(primary)
   const candidates = [
-    configuredPrimary,
-    // If the saved primary model is retired, try the current default main model
-    // before the configured fallback.
-    ...(isRetiredGeminiModel(configuredPrimary) ? [DEFAULT_GEMINI_MODEL_ID] : []),
-    resolveGeminiFallbackModelId(fallback),
+    resolveGeminiModelId(primary),
     ...BUILTIN_GEMINI_FALLBACK_MODEL_IDS,
+    ...(fallback?.trim() ? [fallback.trim()] : []),
   ]
   const chain: string[] = []
   for (const candidate of candidates) {
     const normalized = normalizeGeminiModelId(candidate)
     if (!normalized || chain.some((m) => normalizeGeminiModelId(m) === normalized)) continue
-    if (RETIRED_GEMINI_MODEL_IDS.has(normalized) || unavailableGeminiModels.has(normalized)) continue
+    if (RETIRED_GEMINI_MODEL_IDS.has(normalized)) continue
     chain.push(candidate.trim())
   }
   if (chain.length === 0) {

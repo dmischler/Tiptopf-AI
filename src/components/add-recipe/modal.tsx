@@ -30,6 +30,30 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { isCanonicalRecipeImageUrl } from '@/lib/recipe-image'
 import type { ParsedRecipe, Recipe } from '@/types'
 
+/** Client-side ceiling for one extraction (server attempts time out after 45 s each). */
+const EXTRACT_CLIENT_TIMEOUT_MS = 100_000
+
+class ExtractTimeoutError extends Error {
+  constructor() {
+    super('Zeitüberschreitung: Die Erkennung hat zu lange gedauert. Bitte versuche es erneut.')
+    this.name = 'ExtractTimeoutError'
+  }
+}
+
+function withClientTimeout<T>(promise: Promise<T>, ms = EXTRACT_CLIENT_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ExtractTimeoutError()), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+  })
+}
+
+function formatSeconds(ms: number) {
+  return (ms / 1000).toFixed(1).replace('.', ',') + ' s'
+}
+
 type ModalPhase = 'input' | 'parsing' | 'preview' | 'saving'
 
 type AddRecipeModalProps = {
@@ -134,7 +158,8 @@ export function AddRecipeModal({
     setStreamText('Seite wird geladen...')
 
     try {
-      const result = await extractFromUrlAction(url)
+      const startedAt = performance.now()
+      const result = await withClientTimeout(extractFromUrlAction(url))
       if (gen !== extractGenRef.current) return
 
       if (!result.ok) {
@@ -154,6 +179,7 @@ export function AddRecipeModal({
       setPreviewState(buildEditableState(withImage))
       setProgressStage('complete')
       setPhase('preview')
+      toast.success('Rezept erkannt in ' + formatSeconds(performance.now() - startedAt))
     } catch (error) {
       if (gen !== extractGenRef.current) return
       const message = error instanceof Error ? error.message : 'Extrahieren von der URL fehlgeschlagen.'
@@ -170,7 +196,8 @@ export function AddRecipeModal({
     setStreamText('Rezeptbild wird analysiert...')
 
     try {
-      const result = await extractFromImageAction(imageBase64)
+      const startedAt = performance.now()
+      const result = await withClientTimeout(extractFromImageAction(imageBase64))
       if (gen !== extractGenRef.current) return
 
       if (!result.ok) {
@@ -192,6 +219,7 @@ export function AddRecipeModal({
       setPreviewState(buildEditableState(withImage))
       setProgressStage('complete')
       setPhase('preview')
+      toast.success('Rezept erkannt in ' + formatSeconds(performance.now() - startedAt))
     } catch (error) {
       if (gen !== extractGenRef.current) return
       const message = error instanceof Error ? error.message : 'Extrahieren vom Bild fehlgeschlagen.'

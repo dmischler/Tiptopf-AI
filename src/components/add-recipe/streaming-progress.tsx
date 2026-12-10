@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
 type Stage = 'fetching' | 'parsing' | 'structuring' | 'finding_image' | 'complete' | 'error'
@@ -18,7 +19,24 @@ type StreamingProgressProps = {
   streamText?: string
 }
 
+/** Counts up the seconds so a slow recognition visibly progresses. */
+function ElapsedSeconds() {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    const id = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(id)
+  }, [])
+  if (seconds <= 0) return null
+  return (
+    <span className="text-sm tabular-nums text-muted-foreground" role="status" aria-live="polite">
+      {seconds} s
+    </span>
+  )
+}
+
 export function StreamingProgress({ stage, streamText }: StreamingProgressProps) {
+  const running = stage !== 'complete' && stage !== 'error'
   return (
     <div className="space-y-4 rounded-lg border border-border/70 bg-card/60 p-4">
       <div className="flex items-center gap-3">
@@ -27,7 +45,9 @@ export function StreamingProgress({ stage, streamText }: StreamingProgressProps)
         )}
         <div className="space-y-1">
           <p className="text-base font-medium text-foreground">Rezept wird erkannt</p>
-          <span className="text-sm text-muted-foreground">{STAGE_LABELS[stage]}</span>
+          <span className="text-sm text-muted-foreground">
+            {STAGE_LABELS[stage]} {running && <ElapsedSeconds />}
+          </span>
         </div>
       </div>
       {streamText && (

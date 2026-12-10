@@ -6,7 +6,8 @@ import { Camera, UploadCloud } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
 const MAX_BYTES = 10 * 1024 * 1024
-const MAX_DIMENSION = 2048
+// 1600 px on the long edge keeps recipe text readable and cuts the upload size (same as InflaBasket v0.8.0).
+const MAX_DIMENSION = 1600
 const JPEG_QUALITY = 0.8
 
 type ImageUploadProps = {

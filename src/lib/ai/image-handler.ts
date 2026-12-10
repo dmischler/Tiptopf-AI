@@ -2,17 +2,10 @@ import { createGoogleGenerativeAI, type GoogleLanguageModelOptions } from '@ai-s
 import { NoObjectGeneratedError, type LanguageModel } from 'ai'
 import { z } from 'zod'
 
-import {
-  buildGeminiModelChain,
-  markGeminiModelUnavailable,
-  resolveGeminiBaseUrl,
-} from '@/lib/ai/client'
-import { runStructuredExtraction } from '@/lib/ai/extractor'
-import {
-  classifyProviderError,
-  providerErrorMessage,
-  type ClassifiedProviderError,
-} from '@/lib/ai/provider-errors'
+import { resolveGeminiBaseUrl } from '@/lib/ai/client'
+import { runStructuredExtractionWithUsage } from '@/lib/ai/extractor'
+import { GeminiRaceError, raceGeminiModels } from '@/lib/ai/gemini-race'
+import { classifyProviderError, providerErrorMessage } from '@/lib/ai/provider-errors'
 import { IMAGE_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import { toParsedRecipe } from '@/lib/ai/recipe-schema'
 import { formatSafeError } from '@/lib/safe-error'
@@ -50,13 +43,13 @@ function mapSafetyFilterError(err: unknown): Error | null {
   return null
 }
 
-async function runImageExtraction(imageDataUrl: string, model: LanguageModel) {
+async function runImageExtraction(imageDataUrl: string, model: LanguageModel, abortSignal?: AbortSignal) {
   const parsedImage = parseDataUrl(imageDataUrl)
   if (!parsedImage) {
     throw new Error('Ungültiges Bildformat.')
   }
 
-  return runStructuredExtraction({
+  return runStructuredExtractionWithUsage({
     model,
     messages: [
       {
@@ -86,6 +79,7 @@ async function runImageExtraction(imageDataUrl: string, model: LanguageModel) {
     },
     maxOutputTokens: 2000,
     temperature: 0.2,
+    abortSignal,
   })
 }
 
@@ -113,62 +107,51 @@ export async function extractRecipeFromImage(
   }
 
   const google = createGoogleGenerativeAI(googleOptions)
-  // Configured primary, configured fallback, then built-in fallbacks. Saved
-  // model ids that Google retired (e.g. gemini-2.5-flash-lite) are skipped here
-  // at runtime without touching the stored settings.
-  const modelsToTry = buildGeminiModelChain(geminiModelId, geminiFallbackModelId)
-  const primaryModel = modelsToTry[0]
+  const imageBytes = Math.floor((imageDataUrl.length * 3) / 4)
 
-  let lastAttemptedModel = primaryModel
-  let lastError: unknown
-  let lastClassified: ClassifiedProviderError | null = null
-
-  for (const modelName of modelsToTry) {
-    lastAttemptedModel = modelName
-    try {
-      const parsed = await runImageExtraction(imageDataUrl, google(modelName))
-      return {
-        ...toParsedRecipe(parsed, 'image'),
-        image_url: null,
-      }
-    } catch (err) {
-      const safetyError = mapSafetyFilterError(err)
+  try {
+    const win = await raceGeminiModels(
+      'AI image extraction',
+      geminiModelId,
+      geminiFallbackModelId,
+      (modelName, signal) => runImageExtraction(imageDataUrl, google(modelName), signal)
+    )
+    console.log(
+      'AI image extraction - ' + Math.round(imageBytes / 1024) + ' KB image, tokens in ' +
+        (win.result.inputTokens ?? '?') + ' / out ' + (win.result.outputTokens ?? '?')
+    )
+    return {
+      ...toParsedRecipe(win.result.recipe, 'image'),
+      image_url: null,
+    }
+  } catch (err) {
+    if (!(err instanceof GeminiRaceError)) {
+      throw err
+    }
+    const failures = err.failures
+    for (const f of failures) {
+      const safetyError = mapSafetyFilterError(f.error)
       if (safetyError) {
         throw safetyError
       }
-      lastError = err
-      lastClassified = classifyProviderError('gemini', err)
-      console.error(
-        'AI image extraction - Gemini model failed:',
-        modelName,
-        '(' + lastClassified.kind + (lastClassified.statusCode ? ' ' + lastClassified.statusCode : '') + ')',
-        formatSafeError(err)
+    }
+    const last = failures[failures.length - 1]
+    const lastError = last?.error
+    if (lastError instanceof z.ZodError || NoObjectGeneratedError.isInstance(lastError)) {
+      throw new Error(
+        'Rezept konnte nicht vollständig erkannt werden. Bitte versuche es mit einem anderen Foto.'
       )
-      if (lastClassified.kind === 'model_unavailable') {
-        markGeminiModelUnavailable(modelName)
-      }
-      if (lastClassified.keyLevel) {
-        // The key/project itself is refused; other models with the same key fail the same way.
-        break
+    }
+    if (last) {
+      const classified = classifyProviderError('gemini', last.error)
+      if (['access_denied', 'invalid_key', 'quota', 'model_unavailable'].includes(classified.kind)) {
+        throw new Error(providerErrorMessage(classified))
       }
     }
-  }
-
-  if (lastError instanceof z.ZodError || NoObjectGeneratedError.isInstance(lastError)) {
+    const lastModel = last?.modelId
+    const modelHint = lastModel ? ' (letzter Versuch: ' + lastModel + ')' : ''
     throw new Error(
-      'Rezept konnte nicht vollständig erkannt werden. Bitte versuche es mit einem anderen Foto.'
+      'Keine Antwort von Gemini erhalten' + modelHint + '. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-3.5-flash-lite).'
     )
   }
-
-  if (
-    lastClassified &&
-    ['access_denied', 'invalid_key', 'quota', 'model_unavailable'].includes(lastClassified.kind)
-  ) {
-    throw new Error(providerErrorMessage(lastClassified))
-  }
-
-  const modelHint = lastAttemptedModel ? ' (letzter Versuch: ' + lastAttemptedModel + ')' : ''
-  throw new Error(
-    'Keine Antwort von Gemini erhalten' + modelHint + '. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-3.5-flash-lite).'
-  )
 }

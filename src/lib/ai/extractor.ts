@@ -12,9 +12,8 @@ import {
   resolveAiBaseUrl,
   resolveAiModelId,
   resolveGeminiBaseUrl,
-  buildGeminiModelChain,
-  markGeminiModelUnavailable,
 } from '@/lib/ai/client'
+import { GeminiRaceError, raceGeminiModels } from '@/lib/ai/gemini-race'
 import { URL_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import {
   classifyProviderError,
@@ -31,6 +30,7 @@ type StructuredExtractionInput = {
   maxOutputTokens?: number
   temperature?: number
   providerOptions?: NonNullable<Parameters<typeof generateObject>[0]>['providerOptions']
+  abortSignal?: AbortSignal
 } & ({ prompt: string; messages?: never } | { messages: ModelMessage[]; prompt?: never })
 
 async function repairJsonFences({ text }: { text: string }): Promise<string | null> {
@@ -94,6 +94,12 @@ function mapGeminiTextError(err: unknown): Error {
 }
 
 export async function runStructuredExtraction(input: StructuredExtractionInput): Promise<AiRecipe> {
+  return (await runStructuredExtractionWithUsage(input)).recipe
+}
+
+export async function runStructuredExtractionWithUsage(
+  input: StructuredExtractionInput
+): Promise<{ recipe: AiRecipe; inputTokens: number | null; outputTokens: number | null }> {
   const shared = {
     model: input.model,
     schema: aiRecipeSchema,
@@ -102,6 +108,9 @@ export async function runStructuredExtraction(input: StructuredExtractionInput):
     temperature: input.temperature,
     providerOptions: input.providerOptions,
     experimental_repairText: repairJsonFences,
+    abortSignal: input.abortSignal,
+    // Do not burn SDK retries on one model; the hedged race moves on instead.
+    maxRetries: 0,
   }
 
   try {
@@ -115,7 +124,11 @@ export async function runStructuredExtraction(input: StructuredExtractionInput):
           prompt: input.prompt,
         })
 
-    return result.object
+    return {
+      recipe: result.object,
+      inputTokens: result.usage?.inputTokens ?? null,
+      outputTokens: result.usage?.outputTokens ?? null,
+    }
   } catch (err) {
     logExtractionFailure(err)
     throw err
@@ -178,34 +191,30 @@ export async function extractRecipeFromTextWithGemini(
   }
 
   const google = createGoogleGenerativeAI(googleOptions)
-  const modelsToTry = buildGeminiModelChain(modelId, fallbackModelId)
 
-  let lastError: unknown
-  for (const name of modelsToTry) {
-    try {
-      const parsed = await runStructuredExtraction({
-        model: google(name),
-        system: URL_EXTRACTION_PROMPT,
-        prompt: content,
-      })
-      return toParsedRecipe(parsed, 'url')
-    } catch (err) {
-      lastError = err
-      const classified = classifyProviderError('gemini', err)
-      console.error(
-        'Gemini URL extraction failed:',
-        name,
-        '(' + classified.kind + (classified.statusCode ? ' ' + classified.statusCode : '') + ')',
-        formatSafeError(err)
-      )
-      if (classified.kind === 'model_unavailable') {
-        markGeminiModelUnavailable(name)
+  try {
+    const win = await raceGeminiModels(
+      'AI URL extraction',
+      modelId,
+      fallbackModelId,
+      async (name, signal) => {
+        const out = await runStructuredExtractionWithUsage({
+          model: google(name),
+          system: URL_EXTRACTION_PROMPT,
+          prompt: content,
+          abortSignal: signal,
+        })
+        return out
       }
-      if (classified.keyLevel) {
-        break
-      }
+    )
+    console.log(
+      'AI URL extraction - tokens in ' + (win.result.inputTokens ?? '?') + ' / out ' + (win.result.outputTokens ?? '?')
+    )
+    return toParsedRecipe(win.result.recipe, 'url')
+  } catch (err) {
+    if (err instanceof GeminiRaceError && err.failures.length > 0) {
+      throw mapGeminiTextError(err.failures[err.failures.length - 1].error)
     }
+    throw mapGeminiTextError(err)
   }
-
-  throw mapGeminiTextError(lastError)
 }
