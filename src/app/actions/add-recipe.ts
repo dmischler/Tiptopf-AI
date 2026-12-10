@@ -7,6 +7,7 @@ import { assertAccess } from '@/lib/access-pin'
 import { UnsafeUrlError } from '@/lib/http/safe-fetch'
 import { downloadImageToLocalStorage, saveUploadedRecipeImage } from '@/lib/local/images'
 import { createRecipe, patchRecipe } from '@/lib/local/store'
+import { deleteJob, isScanJobId } from '@/lib/scan-queue/store'
 import {
   ALLOWED_UPLOADED_IMAGE_MIME_TYPES,
   canonicalRecipeImageUrl,
@@ -36,6 +37,8 @@ const saveRecipeSchema = z.object({
   sourceType: recipeSourceTypeSchema,
   tags: z.array(z.string()).optional(),
   notes: z.string().max(2000).optional(),
+  /** Scan draft this recipe was made from; it is removed once the recipe is saved. */
+  draftId: z.string().optional(),
 })
 
 export async function saveRecipe(
@@ -82,6 +85,14 @@ export async function saveRecipe(
       console.error('Failed to persist recipe image: URL nicht erlaubt')
     } else {
       console.error('Failed to persist recipe image')
+    }
+  }
+
+  if (parsed.draftId && isScanJobId(parsed.draftId)) {
+    try {
+      await deleteJob(parsed.draftId)
+    } catch {
+      console.error('Failed to remove saved scan draft')
     }
   }
 

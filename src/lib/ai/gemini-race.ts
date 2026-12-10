@@ -68,10 +68,9 @@ function logFailure(label: string, f: RaceFailure) {
 export async function raceGeminiModels<T>(
   label: string,
   primaryModelId: string | undefined,
-  fallbackModelId: string | undefined,
   run: (modelId: string, signal: AbortSignal) => Promise<T>
 ): Promise<GeminiRaceOutcome<T>> {
-  const chain = buildGeminiModelChain(primaryModelId, fallbackModelId)
+  const chain = buildGeminiModelChain(primaryModelId)
   const models = geminiHealth.order(chain)
   const t0 = Date.now()
   console.log(label + ' - Gemini model order:', models.join(', '))

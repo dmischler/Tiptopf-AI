@@ -27,6 +27,7 @@
 ## Runtime Storage
 - Store file: `DATA_DIR/tiptopf.json` (`schema_version` 3)
 - Image files: `DATA_DIR/recipe-images/{recipeId}.webp`
+- Scan queue: `DATA_DIR/scan-queue/queue.json` + one photo per job (drafts and retry state; see `src/lib/scan-queue/`)
 - Deleted images: `DATA_DIR/recipe-images/.trash/{recipeId}.webp` (undo window, then purge)
 - One process per `DATA_DIR`
 

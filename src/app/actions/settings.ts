@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { assertAccess } from '@/lib/access-pin'
 import { assertSafeAiBaseUrl } from '@/lib/ai/assert-base-url'
 import { resolveAiBaseUrl, resolveGeminiBaseUrl } from '@/lib/ai/client'
+import { SELECTABLE_GEMINI_MODEL_IDS } from '@/lib/ai/models'
 import { UnsafeUrlError } from '@/lib/http/safe-fetch'
 import { exportStoreJson, getSettings, importStoreJson, updateSettings } from '@/lib/local/store'
 
@@ -20,8 +21,10 @@ const settingsInputSchema = z.object({
   opencode_base_url: optionalTrimmedStringSchema,
   opencode_model_id: optionalTrimmedStringSchema,
   gemini_base_url: optionalTrimmedStringSchema,
-  gemini_model_id: optionalTrimmedStringSchema,
-  gemini_fallback_model_id: optionalTrimmedStringSchema,
+  gemini_model_id: optionalTrimmedStringSchema.refine(
+    (value) => value === null || SELECTABLE_GEMINI_MODEL_IDS.has(value),
+    'Ungültiges Gemini-Modell.'
+  ),
 })
 
 function readFormValue(formData: FormData, key: string) {
@@ -100,7 +103,6 @@ export async function updateSettingsAction(formData: FormData) {
     opencode_model_id: readFormValue(formData, 'opencode_model_id'),
     gemini_base_url: readFormValue(formData, 'gemini_base_url'),
     gemini_model_id: readFormValue(formData, 'gemini_model_id'),
-    gemini_fallback_model_id: readFormValue(formData, 'gemini_fallback_model_id'),
   })
 
   await validateOptionalBaseUrl(parsed.opencode_base_url, resolveAiBaseUrl)
@@ -113,14 +115,12 @@ export async function updateSettingsAction(formData: FormData) {
     gemini_api_key?: string | null
     gemini_base_url: string | null
     gemini_model_id: string | null
-    gemini_fallback_model_id: string | null
     pexels_api_key?: string | null
   } = {
     opencode_base_url: parsed.opencode_base_url,
     opencode_model_id: parsed.opencode_model_id,
     gemini_base_url: parsed.gemini_base_url,
     gemini_model_id: parsed.gemini_model_id,
-    gemini_fallback_model_id: parsed.gemini_fallback_model_id,
   }
 
   const opencodeKey = readSecretPatch(formData, 'opencode_api_key', 'clear_opencode_api_key')

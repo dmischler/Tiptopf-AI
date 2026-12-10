@@ -6,10 +6,10 @@ import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import {
-  extractFromImageAction,
   extractFromUrlAction,
   findRecipeImageAction,
 } from '@/app/actions/extract-recipe'
+import { discardScanJobAction, enqueueScanAction } from '@/app/actions/scan-queue'
 import { saveRecipe } from '@/app/actions/add-recipe'
 import { ImageUpload } from '@/components/add-recipe/image-upload'
 import { ManualForm } from '@/components/add-recipe/manual-form'
@@ -29,6 +29,19 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { isCanonicalRecipeImageUrl } from '@/lib/recipe-image'
 import type { ParsedRecipe, Recipe } from '@/types'
+
+/** How long a single scan is awaited live before it just continues in the background. */
+const LIVE_WAIT_MS = 60_000
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms))
+}
+
+type JobOutcome =
+  | { kind: 'done'; recipe: ParsedRecipe }
+  | { kind: 'failed'; error: string }
+  | { kind: 'background'; message: string; isError: boolean }
+  | { kind: 'cancelled' }
 
 /** Client-side ceiling for one extraction (server attempts time out after 45 s each). */
 const EXTRACT_CLIENT_TIMEOUT_MS = 100_000
@@ -63,6 +76,10 @@ type AddRecipeModalProps = {
   initialUrl?: string
   initialMode?: 'image' | 'url' | 'manual'
   allTags?: string[]
+  /** Open this scan draft straight in the review form. */
+  draftId?: string | null
+  /** A scan was queued, finished, saved or discarded: reload the drafts list. */
+  onDraftsChanged?: () => void
 }
 
 type ExtractedRecipePayload = ParsedRecipe & {
@@ -101,6 +118,8 @@ export function AddRecipeModal({
   initialUrl,
   initialMode = 'image',
   allTags = [],
+  draftId = null,
+  onDraftsChanged,
 }: AddRecipeModalProps) {
   const router = useRouter()
   const extractGenRef = useRef(0)
@@ -114,6 +133,42 @@ export function AddRecipeModal({
   const [replacementImageFile, setReplacementImageFile] = useState<File | null>(null)
   const [imageMeta, setImageMeta] = useState<ImageMeta | null>(null)
   const [isManualSaving, setIsManualSaving] = useState(false)
+  /** The scan job behind the recipe in the preview (a draft until it is saved). */
+  const [activeJobId, setActiveJobId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open || !draftId) {
+      return
+    }
+    const gen = ++extractGenRef.current
+    setPhase('parsing')
+    setProgressStage('structuring')
+    setStreamText('Entwurf wird geladen...')
+    void (async () => {
+      try {
+        const res = await fetch('/api/scan-queue/' + draftId, { cache: 'no-store' })
+        if (!res.ok) throw new Error('Dieser Entwurf existiert nicht mehr.')
+        const data = (await res.json()) as { job: { status: string; result: ParsedRecipe | null } }
+        if (data.job.status !== 'done' || !data.job.result) {
+          throw new Error('Dieser Entwurf ist noch nicht fertig.')
+        }
+        const base: ExtractedRecipePayload = { ...data.job.result, source_type: 'image' }
+        const withImage = await runAutoImageFallback(base, gen)
+        if (gen !== extractGenRef.current) return
+        setExtractedRecipe(withImage)
+        setPreviewState(buildEditableState(withImage))
+        setActiveJobId(draftId)
+        setProgressStage('complete')
+        setPhase('preview')
+      } catch (error) {
+        if (gen !== extractGenRef.current) return
+        toast.error(error instanceof Error ? error.message : 'Entwurf konnte nicht geladen werden.')
+        onOpenChange(false)
+        onDraftsChanged?.()
+      }
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, draftId])
 
   useEffect(() => {
     if (!open) {
@@ -138,6 +193,109 @@ export function AddRecipeModal({
     setReplacementImageFile(null)
     setImageMeta(null)
     setIsManualSaving(false)
+    setActiveJobId(null)
+  }
+
+  /** Polls the queued job until it is done, fails, or is better left to the background. */
+  async function waitForJob(jobId: string, gen: number): Promise<JobOutcome> {
+    const startedAt = Date.now()
+    let first = true
+    for (;;) {
+      await sleep(first ? 700 : 1000)
+      first = false
+      if (gen !== extractGenRef.current) return { kind: 'cancelled' }
+
+      type Poll = {
+        job: { status: string; result: ParsedRecipe | null; last_error: string | null; next_attempt_at: string | null }
+        paused: { reason: string } | null
+      }
+      let data: Poll | null = null
+      let missing = false
+      try {
+        const res = await fetch('/api/scan-queue/' + jobId, { cache: 'no-store' })
+        if (res.status === 404) missing = true
+        else if (res.ok) data = (await res.json()) as Poll
+      } catch {
+        // network hiccup: keep polling
+      }
+      if (gen !== extractGenRef.current) return { kind: 'cancelled' }
+      if (missing) return { kind: 'failed', error: 'Der Scan wurde auf dem Server nicht gefunden.' }
+
+      if (data) {
+        const { job, paused } = data
+        if (job.status === 'done' && job.result) return { kind: 'done', recipe: job.result }
+        if (job.status === 'failed') {
+          return { kind: 'failed', error: job.last_error ?? 'Extrahieren vom Bild fehlgeschlagen.' }
+        }
+        if (paused) {
+          return { kind: 'background', message: paused.reason, isError: true }
+        }
+        if (job.status === 'queued' && job.next_attempt_at) {
+          return {
+            kind: 'background',
+            message:
+              'Das Gemini-Kontingent ist gerade knapp. Der Scan wird im Hintergrund weiter versucht und erscheint unter «Entwürfe».',
+            isError: false,
+          }
+        }
+      }
+      if (Date.now() - startedAt > LIVE_WAIT_MS) {
+        return {
+          kind: 'background',
+          message: 'Der Scan dauert länger und läuft im Hintergrund weiter. Du findest ihn unter «Entwürfe».',
+          isError: false,
+        }
+      }
+    }
+  }
+
+  function continueInBackground() {
+    extractGenRef.current += 1
+    setPhase('input')
+    setProgressStage('fetching')
+    toast.success('Der Scan läuft im Hintergrund weiter. Du findest ihn unter «Entwürfe».')
+    onDraftsChanged?.()
+  }
+
+  async function handleEnqueueMany(images: string[]) {
+    let queued = 0
+    let lastError: string | null = null
+    for (const image of images) {
+      const result = await enqueueScanAction(image)
+      if (result.ok) queued++
+      else {
+        lastError = result.error
+        break
+      }
+    }
+    if (queued > 0) {
+      toast.success(
+        queued === 1
+          ? '1 Foto in der Warteschlange. Es erscheint unter «Entwürfe».'
+          : queued + ' Fotos in der Warteschlange. Sie erscheinen unter «Entwürfe».'
+      )
+    }
+    if (lastError) toast.error(lastError)
+    onDraftsChanged?.()
+    if (queued > 0) {
+      onOpenChange(false)
+      resetState()
+    }
+  }
+
+  async function handleDiscardDraft() {
+    const id = activeJobId
+    if (!id) return
+    try {
+      await discardScanJobAction(id)
+      toast.success('Entwurf verworfen.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Entwurf konnte nicht verworfen werden.')
+      return
+    }
+    onOpenChange(false)
+    resetState()
+    onDraftsChanged?.()
   }
 
   async function handleExtractFromUrl() {
@@ -193,32 +351,55 @@ export function AddRecipeModal({
     const gen = ++extractGenRef.current
     setPhase('parsing')
     setProgressStage('parsing')
-    setStreamText('Rezeptbild wird analysiert...')
+    setStreamText('Rezeptbild wird hochgeladen...')
 
     try {
       const startedAt = performance.now()
-      const result = await withClientTimeout(extractFromImageAction(imageBase64))
+      const enqueued = await enqueueScanAction(imageBase64)
       if (gen !== extractGenRef.current) return
 
-      if (!result.ok) {
+      if (!enqueued.ok) {
         setProgressStage('error')
-        toast.error(result.error)
+        toast.error(enqueued.error)
         setPhase('input')
         return
       }
 
-      const recipe = result.recipe
+      onDraftsChanged?.()
+      setStreamText('Rezeptbild wird analysiert...')
+      const outcome = await waitForJob(enqueued.jobId, gen)
+      if (outcome.kind === 'cancelled' || gen !== extractGenRef.current) return
+
+      if (outcome.kind === 'failed') {
+        // A scan that failed right away is not worth keeping around.
+        await discardScanJobAction(enqueued.jobId).catch(() => undefined)
+        onDraftsChanged?.()
+        setProgressStage('error')
+        toast.error(outcome.error)
+        setPhase('input')
+        return
+      }
+
+      if (outcome.kind === 'background') {
+        if (outcome.isError) toast.error(outcome.message)
+        else toast.message(outcome.message)
+        onDraftsChanged?.()
+        setPhase('input')
+        return
+      }
 
       setProgressStage('structuring')
       setStreamText('Zutaten und Anleitung werden strukturiert...')
 
-      const withImage = await runAutoImageFallback(recipe, gen)
+      const withImage = await runAutoImageFallback({ ...outcome.recipe, source_type: 'image' }, gen)
       if (gen !== extractGenRef.current) return
 
       setExtractedRecipe(withImage)
       setPreviewState(buildEditableState(withImage))
+      setActiveJobId(enqueued.jobId)
       setProgressStage('complete')
       setPhase('preview')
+      onDraftsChanged?.()
       toast.success('Rezept erkannt in ' + formatSeconds(performance.now() - startedAt))
     } catch (error) {
       if (gen !== extractGenRef.current) return
@@ -309,11 +490,13 @@ export function AddRecipeModal({
           sourceType: previewState.sourceType,
           tags: parsed.tags,
           notes: parsed.notes,
+          draftId: activeJobId ?? undefined,
         },
         replacementImageFile
       )
 
       onRecipeSaved?.(saved as Recipe)
+      onDraftsChanged?.()
 
       if (intendedImage && !saved.image_url) {
         toast.error('Rezept gespeichert, Bild konnte nicht geladen werden.')
@@ -391,7 +574,7 @@ export function AddRecipeModal({
       >
         <DialogContent className="w-full p-0 nav-top:max-w-4xl">
           <DialogHeader className="border-b border-border/70 px-5 pb-4 pt-5 pr-12 sm:px-6 sm:pt-6">
-            <DialogTitle>Rezept hinzufügen</DialogTitle>
+            <DialogTitle>{draftId || activeJobId ? 'Entwurf prüfen' : 'Rezept hinzufügen'}</DialogTitle>
             <DialogDescription>
               Foto aufnehmen oder URL einfügen. Die KI strukturiert das Rezept.
             </DialogDescription>
@@ -409,6 +592,7 @@ export function AddRecipeModal({
                 <TabsContent value="image" className="pt-4">
                   <ImageUpload
                     onSelect={handleExtractFromImage}
+                    onSelectMany={handleEnqueueMany}
                     onError={(message) => toast.error(message)}
                   />
                 </TabsContent>
@@ -431,7 +615,13 @@ export function AddRecipeModal({
               </Tabs>
             )}
 
-            {phase === 'parsing' && <StreamingProgress stage={progressStage} streamText={streamText} />}
+            {phase === 'parsing' && (
+              <StreamingProgress
+                stage={progressStage}
+                streamText={streamText}
+                onBackground={activeTab === 'image' && !draftId ? continueInBackground : undefined}
+              />
+            )}
 
             {phase === 'preview' && extractedRecipe && previewState && (
               <RecipePreview
@@ -448,6 +638,11 @@ export function AddRecipeModal({
                   onOpenChange(false)
                 }}
                 onImageFileChange={setReplacementImageFile}
+                draft={
+                  activeJobId
+                    ? { photoUrl: '/api/scan-queue/' + activeJobId + '/image', onDiscard: () => void handleDiscardDraft() }
+                    : undefined
+                }
               />
             )}
 

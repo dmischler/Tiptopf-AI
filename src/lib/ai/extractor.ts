@@ -13,6 +13,7 @@ import {
   resolveAiModelId,
   resolveGeminiBaseUrl,
 } from '@/lib/ai/client'
+import { maxOutputTokensForModel, thinkingConfigForModel } from '@/lib/ai/models'
 import { GeminiRaceError, raceGeminiModels } from '@/lib/ai/gemini-race'
 import { URL_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import {
@@ -106,7 +107,13 @@ export async function runStructuredExtractionWithUsage(
     system: input.system,
     maxOutputTokens: input.maxOutputTokens,
     temperature: input.temperature,
-    providerOptions: input.providerOptions,
+    // Gemini 3.1 flash-lite models cut the JSON off after a few items when a
+    // response schema is sent. Ask for JSON in the prompt only; the zod schema
+    // below still validates the answer. Ignored by non-Google providers.
+    providerOptions: {
+      ...input.providerOptions,
+      google: { ...(input.providerOptions?.google ?? {}), structuredOutputs: false },
+    },
     experimental_repairText: repairJsonFences,
     abortSignal: input.abortSignal,
     // Do not burn SDK retries on one model; the hedged race moves on instead.
@@ -171,8 +178,7 @@ export async function extractRecipeFromTextWithGemini(
   text: string,
   apiKey: string,
   baseUrl?: string,
-  modelId?: string,
-  fallbackModelId?: string
+  modelId?: string
 ): Promise<ParsedRecipe> {
   const content = text.trim()
   if (!content) {
@@ -196,13 +202,15 @@ export async function extractRecipeFromTextWithGemini(
     const win = await raceGeminiModels(
       'AI URL extraction',
       modelId,
-      fallbackModelId,
       async (name, signal) => {
+        const thinkingConfig = thinkingConfigForModel(name)
         const out = await runStructuredExtractionWithUsage({
           model: google(name),
           system: URL_EXTRACTION_PROMPT,
           prompt: content,
           abortSignal: signal,
+          maxOutputTokens: maxOutputTokensForModel(name),
+          providerOptions: thinkingConfig ? { google: { thinkingConfig } } : undefined,
         })
         return out
       }

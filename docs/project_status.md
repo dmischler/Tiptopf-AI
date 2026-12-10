@@ -51,3 +51,10 @@ There is no `src/app/actions/profile.ts`. Auth routes are gone (they do not redi
   - updated `README.md`
   - added `docs/local-pi-deployment.md`
   - added migration plan `tasks/LOCAL_PI_OPTION_A_PLAN.md`
+
+## Scan queue and drafts (Dec 2026)
+- Photo scans are queued on the server (`DATA_DIR/scan-queue/queue.json` plus one photo per job). The upload returns at once; a single background worker (started from `src/instrumentation.ts`) reads the photos one at a time with the hedged Gemini fallback.
+- Quota, rate-limit and overload errors are retried with backoff 1, 2, 5, 15, 30, 60 min (Retry-After / retryDelay respected); a job is given up after 24 h. A refused key or unavailable model pauses the whole queue (shown in the UI) until a different key is saved or "Jetzt fortsetzen" is pressed.
+- A finished scan is a draft ("Entwürfe" panel on /library). It is not in the library until "Definitiv speichern"; saving or discarding removes the draft and its photo. Failed jobs can be retried or deleted and are purged after 7 days.
+- Model selection mirrors InflaBasket v0.8.1: one selectable model in Profil (3.5 Flash Lite default, 3.1 Flash Lite, 3.5 Flash, 4 Hydrogen), automatic fallback chain, retired 2.5 ids skipped at runtime, 24 h cooldown on 404, structured outputs off.
+- Test hook (off by default): `SCAN_QUEUE_TEST_HOOKS=1` plus a number in `DATA_DIR/scan-queue/test-fail-next` makes the next N attempts fail like a Google 429.

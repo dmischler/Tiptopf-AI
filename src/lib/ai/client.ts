@@ -1,8 +1,8 @@
+import { buildModelFallbackList } from '@/lib/ai/models'
 const LEGACY_BASE_URLS = new Set(['https://api.opencode.ai', 'https://api.opencode.ai/v1'])
 export const DEFAULT_BASE_URL = 'https://opencode.ai/zen/v1'
 export const DEFAULT_MODEL_ID = 'big-pickle'
-export const DEFAULT_GEMINI_MODEL_ID = 'gemini-3.5-flash-lite'
-export const DEFAULT_GEMINI_FALLBACK_MODEL_ID = 'gemini-3.1-flash-lite-preview'
+export { DEFAULT_GEMINI_MODEL_ID, resolveGeminiModelId } from '@/lib/ai/models'
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 
 export const TRUSTED_AI_HOSTS = new Set([
@@ -92,67 +92,8 @@ export function resolveGeminiBaseUrl(baseUrl?: string): string | undefined {
   return resolved
 }
 
-export function resolveGeminiModelId(modelId?: string): string {
-  return modelId?.trim() || DEFAULT_GEMINI_MODEL_ID
-}
 
-export function resolveGeminiFallbackModelId(modelId?: string): string {
-  return modelId?.trim() || DEFAULT_GEMINI_FALLBACK_MODEL_ID
-}
-
-/**
- * Gemini models that Google no longer serves to new projects (HTTP 404
- * "no longer available to new users") or has shut down. A saved setting that
- * names one of these is skipped at runtime; the stored settings are not changed.
- */
-export const RETIRED_GEMINI_MODEL_IDS = new Set([
-  'gemini-2.0-flash',
-  'gemini-2.0-flash-001',
-  'gemini-2.0-flash-lite',
-  'gemini-2.0-flash-lite-001',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-])
-
-/**
- * Standard Gemini fallback order after the user's chosen model (InflaBasket v0.8.0 style).
- */
-export const BUILTIN_GEMINI_FALLBACK_MODEL_IDS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash',
-]
-
-function normalizeGeminiModelId(modelId: string) {
-  return modelId.trim().replace(/^models\//i, '').toLowerCase()
-}
-
-export function isRetiredGeminiModel(modelId: string) {
-  return RETIRED_GEMINI_MODEL_IDS.has(normalizeGeminiModelId(modelId))
-}
-
-/**
- * Ordered, de-duplicated list of Gemini models to try: the user's chosen model,
- * then gemini-3.5-flash-lite, gemini-3.1-flash-lite-preview and gemini-3.5-flash.
- * Retired ids (e.g. a saved gemini-2.5-flash-lite) are skipped at runtime without
- * changing the stored settings. The configured fallback setting is only used when
- * it is not retired and not already in the list; it is tried after the built-ins.
- */
-export function buildGeminiModelChain(primary?: string, fallback?: string): string[] {
-  const candidates = [
-    resolveGeminiModelId(primary),
-    ...BUILTIN_GEMINI_FALLBACK_MODEL_IDS,
-    ...(fallback?.trim() ? [fallback.trim()] : []),
-  ]
-  const chain: string[] = []
-  for (const candidate of candidates) {
-    const normalized = normalizeGeminiModelId(candidate)
-    if (!normalized || chain.some((m) => normalizeGeminiModelId(m) === normalized)) continue
-    if (RETIRED_GEMINI_MODEL_IDS.has(normalized)) continue
-    chain.push(candidate.trim())
-  }
-  if (chain.length === 0) {
-    chain.push(DEFAULT_GEMINI_MODEL_ID)
-  }
-  return chain
+/** Chosen model first, then the automatic fallbacks (see models.ts). */
+export function buildGeminiModelChain(primary?: string): string[] {
+  return buildModelFallbackList(primary)
 }

@@ -77,7 +77,6 @@ export function createSeedStore() {
       gemini_api_key: null,
       gemini_base_url: null,
       gemini_model_id: null,
-      gemini_fallback_model_id: null,
       pexels_api_key: null,
     },
   }

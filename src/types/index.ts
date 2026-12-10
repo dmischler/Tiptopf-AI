@@ -38,7 +38,6 @@ export interface AppSettings {
   gemini_api_key: string | null;
   gemini_base_url: string | null;
   gemini_model_id: string | null;
-  gemini_fallback_model_id: string | null;
   pexels_api_key: string | null;
 }
 

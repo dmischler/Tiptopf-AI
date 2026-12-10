@@ -13,6 +13,8 @@ const JPEG_QUALITY = 0.8
 type ImageUploadProps = {
   disabled?: boolean
   onSelect: (imageBase64: string) => Promise<void> | void
+  /** Several photos picked at once: they all go to the background queue. */
+  onSelectMany?: (imagesBase64: string[]) => Promise<void> | void
   onError: (message: string) => void
 }
 
@@ -53,9 +55,36 @@ function resizeImageToBase64(file: File): Promise<string> {
   })
 }
 
-export function ImageUpload({ disabled, onSelect, onError }: ImageUploadProps) {
+export function ImageUpload({ disabled, onSelect, onSelectMany, onError }: ImageUploadProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const cameraInputRef = useRef<HTMLInputElement | null>(null)
+
+  async function handleFiles(files: File[]) {
+    if (files.length === 0) return
+    if (files.length === 1 || !onSelectMany) {
+      await handleFile(files[0])
+      return
+    }
+    const dataUrls: string[] = []
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        onError('Bitte wähle nur Bilddateien.')
+        return
+      }
+      if (file.size > MAX_BYTES) {
+        onError('Jedes Bild darf höchstens 10 MB groß sein.')
+        return
+      }
+    }
+    try {
+      for (const file of files) {
+        dataUrls.push(await resizeImageToBase64(file))
+      }
+      await onSelectMany(dataUrls)
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Bild konnte nicht verarbeitet werden.')
+    }
+  }
 
   async function handleFile(file: File | null) {
     if (!file) return
@@ -94,7 +123,7 @@ export function ImageUpload({ disabled, onSelect, onError }: ImageUploadProps) {
         onDrop={(event) => {
           event.preventDefault()
           if (disabled) return
-          void handleFile(event.dataTransfer.files?.[0] || null)
+          void handleFiles(Array.from(event.dataTransfer.files ?? []))
         }}
       >
         <UploadCloud className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
@@ -121,7 +150,7 @@ export function ImageUpload({ disabled, onSelect, onError }: ImageUploadProps) {
           onClick={() => fileInputRef.current?.click()}
         >
           <UploadCloud className="mr-2 h-4 w-4" />
-          Bild wählen
+          Bild(er) wählen
         </Button>
       </div>
 
@@ -129,9 +158,10 @@ export function ImageUpload({ disabled, onSelect, onError }: ImageUploadProps) {
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         className="hidden"
         onChange={(event) => {
-          void handleFile(event.target.files?.[0] || null)
+          void handleFiles(Array.from(event.target.files ?? []))
           event.currentTarget.value = ''
         }}
       />

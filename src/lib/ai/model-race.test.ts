@@ -122,7 +122,7 @@ describe('ModelHealth cooldowns', () => {
       cooldownForFailure(
         f(Object.assign(new Error('This model models/gemini-2.5-flash-lite is no longer available to new users.'), { statusCode: 404 }))
       )
-    ).toBe(60 * 60_000)
+    ).toBe(24 * 60 * 60_000)
     expect(cooldownForFailure(f(new Error('Invalid JSON response')))).toBe(0)
   })
 })

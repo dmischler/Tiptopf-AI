@@ -9,6 +9,7 @@ import { listRecipesAction } from '@/app/actions/recipe'
 
 import { AddRecipeModal } from '@/components/add-recipe/modal'
 import { ExpandableFab } from '@/components/add-recipe/expandable-fab'
+import { DraftsPanel } from '@/components/drafts/drafts-panel'
 import { FilterBar } from '@/components/library/filter-bar'
 import { RandomRecipeDrawer } from '@/components/library/random-recipe-drawer'
 import { MasonryGrid, MasonryItem } from '@/components/library/masonry-grid'
@@ -17,10 +18,12 @@ import { SortDropdown } from '@/components/library/sort-dropdown'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { PullToRefresh } from '@/components/ui/pull-to-refresh'
+import type { ScanQueueSummary } from '@/lib/scan-queue/types'
 import type { Difficulty, Recipe, RecipeCategory, SortOption } from '@/types'
 
 type LibraryViewProps = {
   initialRecipes: Recipe[]
+  initialScanQueue: ScanQueueSummary
 }
 
 type RecipePatch = Partial<Pick<Recipe, 'is_favorite'>>
@@ -51,7 +54,7 @@ function sortRecipes(recipes: Recipe[], sortOption: SortOption) {
   return sorted
 }
 
-export function LibraryView({ initialRecipes }: LibraryViewProps) {
+export function LibraryView({ initialRecipes, initialScanQueue }: LibraryViewProps) {
   const router = useRouter()
   const [recipes, setRecipes] = useState(initialRecipes)
   const [searchTerm, setSearchTerm] = useState('')
@@ -66,6 +69,8 @@ export function LibraryView({ initialRecipes }: LibraryViewProps) {
   const [drawPool, setDrawPool] = useState<Recipe[]>([])
   const [addOpen, setAddOpen] = useState(false)
   const [addMode, setAddMode] = useState<'image' | 'url' | 'manual'>('image')
+  const [draftId, setDraftId] = useState<string | null>(null)
+  const [draftsRefresh, setDraftsRefresh] = useState(0)
 
   useEffect(() => {
     setRecipes(initialRecipes)
@@ -203,6 +208,15 @@ export function LibraryView({ initialRecipes }: LibraryViewProps) {
           </Button>
         </div>
 
+        <DraftsPanel
+          initial={initialScanQueue}
+          refreshKey={draftsRefresh}
+          onOpenDraft={(id) => {
+            setDraftId(id)
+            setAddOpen(true)
+          }}
+        />
+
         <div className="space-y-3 mb-3">
           <FilterBar
             search={searchTerm}
@@ -278,6 +292,7 @@ export function LibraryView({ initialRecipes }: LibraryViewProps) {
           setAddOpen(true)
         }}
         onImage={() => {
+          setDraftId(null)
           setAddMode('image')
           setAddOpen(true)
         }}
@@ -285,7 +300,15 @@ export function LibraryView({ initialRecipes }: LibraryViewProps) {
 
       <AddRecipeModal
         open={addOpen}
-        onOpenChange={setAddOpen}
+        onOpenChange={(next) => {
+          setAddOpen(next)
+          if (!next) {
+            setDraftId(null)
+            setDraftsRefresh((n) => n + 1)
+          }
+        }}
+        draftId={draftId}
+        onDraftsChanged={() => setDraftsRefresh((n) => n + 1)}
         initialMode={addMode}
         allTags={availableTags}
         onRecipeSaved={(recipe) => {

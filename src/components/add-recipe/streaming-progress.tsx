@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
+import { Button } from '@/components/ui/button'
+
 type Stage = 'fetching' | 'parsing' | 'structuring' | 'finding_image' | 'complete' | 'error'
 
 const STAGE_LABELS: Record<Stage, string> = {
@@ -17,6 +19,8 @@ const STAGE_LABELS: Record<Stage, string> = {
 type StreamingProgressProps = {
   stage: Stage
   streamText?: string
+  /** Lets the scan continue on the server while you do something else. */
+  onBackground?: () => void
 }
 
 /** Counts up the seconds so a slow recognition visibly progresses. */
@@ -35,7 +39,7 @@ function ElapsedSeconds() {
   )
 }
 
-export function StreamingProgress({ stage, streamText }: StreamingProgressProps) {
+export function StreamingProgress({ stage, streamText, onBackground }: StreamingProgressProps) {
   const running = stage !== 'complete' && stage !== 'error'
   return (
     <div className="space-y-4 rounded-lg border border-border/70 bg-card/60 p-4">
@@ -50,6 +54,16 @@ export function StreamingProgress({ stage, streamText }: StreamingProgressProps)
           </span>
         </div>
       </div>
+      {onBackground && running ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            Der Scan läuft auf dem Server. Du kannst ihn im Hintergrund weiterlaufen lassen.
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={onBackground}>
+            Im Hintergrund weiter
+          </Button>
+        </div>
+      ) : null}
       {streamText && (
         <div className="max-h-40 overflow-y-auto rounded-md border border-border/60 bg-background/70 p-3 text-sm text-muted-foreground whitespace-pre-wrap">
           {streamText}

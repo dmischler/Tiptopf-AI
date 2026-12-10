@@ -21,6 +21,8 @@ type RecipePreviewProps = {
   onSave: () => Promise<void> | void
   onCancel: () => void
   onImageFileChange?: (file: File | null) => void
+  /** Set when this recipe is a scan draft: it stays in "Entwürfe" until saved or discarded. */
+  draft?: { photoUrl: string; onDiscard: () => void }
 }
 
 export function RecipePreview({
@@ -34,6 +36,7 @@ export function RecipePreview({
   onSave,
   onCancel,
   onImageFileChange,
+  draft,
 }: RecipePreviewProps) {
   function update(patch: Partial<RecipeFieldsValue>) {
     onChange({
@@ -50,6 +53,26 @@ export function RecipePreview({
           className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100"
         >
           {parsedRecipe.extractionNote ?? 'Nicht übersetzt — API-Key im Profil fehlt.'}
+        </div>
+      ) : null}
+
+      {draft ? (
+        <div
+          role="status"
+          data-testid="draft-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 text-sm text-foreground"
+        >
+          <span>
+            <strong>Entwurf.</strong> Noch nicht in der Bibliothek. Prüfe und ändere die Angaben, dann speichern.
+          </span>
+          <a
+            href={draft.photoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs underline underline-offset-2"
+          >
+            Originalfoto ansehen
+          </a>
         </div>
       ) : null}
 
@@ -82,11 +105,16 @@ export function RecipePreview({
       </div>
 
       <div className="flex flex-wrap justify-end gap-2">
+        {draft ? (
+          <Button type="button" variant="ghost" onClick={draft.onDiscard} disabled={disabled}>
+            Entwurf verwerfen
+          </Button>
+        ) : null}
         <Button type="button" variant="outline" onClick={onCancel} disabled={disabled}>
-          Verwerfen
+          {draft ? 'Später' : 'Verwerfen'}
         </Button>
         <Button type="button" onClick={() => void onSave()} disabled={disabled || !value.title.trim()}>
-          In Bibliothek speichern
+          {draft ? 'Definitiv speichern' : 'In Bibliothek speichern'}
         </Button>
       </div>
     </div>

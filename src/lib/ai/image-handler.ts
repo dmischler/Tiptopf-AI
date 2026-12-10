@@ -4,8 +4,10 @@ import { z } from 'zod'
 
 import { resolveGeminiBaseUrl } from '@/lib/ai/client'
 import { runStructuredExtractionWithUsage } from '@/lib/ai/extractor'
+import { maxOutputTokensForModel, thinkingConfigForModel } from '@/lib/ai/models'
 import { GeminiRaceError, raceGeminiModels } from '@/lib/ai/gemini-race'
 import { classifyProviderError, providerErrorMessage } from '@/lib/ai/provider-errors'
+import { parseRetryDelayMs, type ScanFailureCategory } from '@/lib/scan-queue/retry-policy'
 import { IMAGE_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import { toParsedRecipe } from '@/lib/ai/recipe-schema'
 import { formatSafeError } from '@/lib/safe-error'
@@ -27,6 +29,36 @@ function parseDataUrl(dataUrl: string): { mimeType: string; bytes: Uint8Array } 
 }
 
 
+/**
+ * An image extraction failure with a German message and a category the scan
+ * queue acts on: transient (retry later), pause (key/model refused), parse
+ * (unreadable answer) or permanent (blocked or invalid input).
+ */
+export class ImageScanError extends Error {
+  readonly category: ScanFailureCategory
+  readonly retryAfterMs: number | null
+  readonly pauseKind?: 'access_denied' | 'invalid_key' | 'missing_key' | 'model_unavailable'
+  constructor(
+    message: string,
+    category: ScanFailureCategory,
+    opts: {
+      retryAfterMs?: number | null
+      pauseKind?: 'access_denied' | 'invalid_key' | 'missing_key' | 'model_unavailable'
+    } = {}
+  ) {
+    super(message)
+    this.name = 'ImageScanError'
+    this.category = category
+    this.retryAfterMs = opts.retryAfterMs ?? null
+    this.pauseKind = opts.pauseKind
+  }
+}
+
+function thinkingOptions(modelId: string) {
+  const thinkingConfig = thinkingConfigForModel(modelId)
+  return thinkingConfig ? { thinkingConfig } : {}
+}
+
 function mapSafetyFilterError(err: unknown): Error | null {
   const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
   const finishReason = NoObjectGeneratedError.isInstance(err) ? err.finishReason : undefined
@@ -43,10 +75,15 @@ function mapSafetyFilterError(err: unknown): Error | null {
   return null
 }
 
-async function runImageExtraction(imageDataUrl: string, model: LanguageModel, abortSignal?: AbortSignal) {
+async function runImageExtraction(
+  imageDataUrl: string,
+  model: LanguageModel,
+  abortSignal: AbortSignal | undefined,
+  modelId: string
+) {
   const parsedImage = parseDataUrl(imageDataUrl)
   if (!parsedImage) {
-    throw new Error('Ungültiges Bildformat.')
+    throw new ImageScanError('Ungültiges Bildformat.', 'permanent')
   }
 
   return runStructuredExtractionWithUsage({
@@ -69,6 +106,7 @@ async function runImageExtraction(imageDataUrl: string, model: LanguageModel, ab
     ],
     providerOptions: {
       google: {
+        ...thinkingOptions(modelId),
         safetySettings: [
           { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
           { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
@@ -77,7 +115,8 @@ async function runImageExtraction(imageDataUrl: string, model: LanguageModel, ab
         ],
       } satisfies GoogleLanguageModelOptions,
     },
-    maxOutputTokens: 2000,
+    // Thinking models spend output tokens on reasoning; leave room for the JSON.
+    maxOutputTokens: maxOutputTokensForModel(modelId),
     temperature: 0.2,
     abortSignal,
   })
@@ -87,12 +126,11 @@ export async function extractRecipeFromImage(
   imageDataUrl: string,
   geminiApiKey: string,
   geminiBaseUrl?: string,
-  geminiModelId?: string,
-  geminiFallbackModelId?: string
+  geminiModelId?: string
 ): Promise<ParsedRecipe> {
   const sanitizedKey = geminiApiKey.trim()
   if (!sanitizedKey) {
-    throw new Error('Gemini API-Key fehlt. Bitte im Profil hinterlegen.')
+    throw new ImageScanError('Gemini API-Key fehlt. Bitte im Profil hinterlegen.', 'pause', { pauseKind: 'missing_key' })
   }
 
   const googleOptions: { apiKey: string; baseURL?: string } = { apiKey: sanitizedKey }
@@ -113,8 +151,7 @@ export async function extractRecipeFromImage(
     const win = await raceGeminiModels(
       'AI image extraction',
       geminiModelId,
-      geminiFallbackModelId,
-      (modelName, signal) => runImageExtraction(imageDataUrl, google(modelName), signal)
+      (modelName, signal) => runImageExtraction(imageDataUrl, google(modelName), signal, modelName)
     )
     console.log(
       'AI image extraction - ' + Math.round(imageBytes / 1024) + ' KB image, tokens in ' +
@@ -132,26 +169,48 @@ export async function extractRecipeFromImage(
     for (const f of failures) {
       const safetyError = mapSafetyFilterError(f.error)
       if (safetyError) {
-        throw safetyError
+        throw new ImageScanError(safetyError.message, 'permanent')
       }
     }
+
+    const classified = failures.map((f) => classifyProviderError('gemini', f.error))
+    const refused = classified.find((c) => c.kind === 'access_denied' || c.kind === 'invalid_key')
+    if (refused) {
+      throw new ImageScanError(providerErrorMessage(refused), 'pause', {
+        pauseKind: refused.kind === 'invalid_key' ? 'invalid_key' : 'access_denied',
+      })
+    }
+    if (failures.length > 0 && classified.every((c) => c.kind === 'model_unavailable')) {
+      throw new ImageScanError(providerErrorMessage(classified[0]), 'pause', { pauseKind: 'model_unavailable' })
+    }
+
     const last = failures[failures.length - 1]
     const lastError = last?.error
-    if (lastError instanceof z.ZodError || NoObjectGeneratedError.isInstance(lastError)) {
-      throw new Error(
-        'Rezept konnte nicht vollständig erkannt werden. Bitte versuche es mit einem anderen Foto.'
+    const unreadable = failures.some(
+      (f) => f.error instanceof z.ZodError || NoObjectGeneratedError.isInstance(f.error)
+    )
+    const retryHints = failures
+      .map((f) => parseRetryDelayMs(f.error))
+      .filter((n): n is number => typeof n === 'number')
+    const retryAfterMs = retryHints.length > 0 ? Math.min(...retryHints) : null
+
+    if (unreadable && (lastError instanceof z.ZodError || NoObjectGeneratedError.isInstance(lastError))) {
+      throw new ImageScanError(
+        'Rezept konnte nicht vollständig erkannt werden. Bitte versuche es mit einem anderen Foto.',
+        'parse'
       )
     }
-    if (last) {
-      const classified = classifyProviderError('gemini', last.error)
-      if (['access_denied', 'invalid_key', 'quota', 'model_unavailable'].includes(classified.kind)) {
-        throw new Error(providerErrorMessage(classified))
-      }
+    if (classified.some((c) => c.kind === 'quota')) {
+      throw new ImageScanError(providerErrorMessage({ ...classified.find((c) => c.kind === 'quota')! }), 'transient', {
+        retryAfterMs,
+      })
     }
     const lastModel = last?.modelId
     const modelHint = lastModel ? ' (letzter Versuch: ' + lastModel + ')' : ''
-    throw new Error(
-      'Keine Antwort von Gemini erhalten' + modelHint + '. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-3.5-flash-lite).'
+    throw new ImageScanError(
+      'Keine Antwort von Gemini erhalten' + modelHint + '. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-3.5-flash-lite).',
+      'transient',
+      { retryAfterMs }
     )
   }
 }

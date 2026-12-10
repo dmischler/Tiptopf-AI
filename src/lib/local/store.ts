@@ -82,7 +82,6 @@ function createDefaultSettings(): AppSettings {
     gemini_api_key: null,
     gemini_base_url: null,
     gemini_model_id: null,
-    gemini_fallback_model_id: null,
     pexels_api_key: null,
   }
 }
@@ -258,9 +257,6 @@ function normalizeSettings(value: unknown): AppSettings {
     gemini_model_id:
       normalizeOptionalString(value.gemini_model_id) ||
       normalizeOptionalString(value.gemini_image_model_id),
-    gemini_fallback_model_id:
-      normalizeOptionalString(value.gemini_fallback_model_id) ||
-      normalizeOptionalString(value.gemini_image_fallback_model_id),
     pexels_api_key: normalizeOptionalString(value.pexels_api_key),
   }
 }
@@ -848,10 +844,6 @@ export async function updateSettings(input: Partial<AppSettings>) {
 
     if ('gemini_model_id' in input) {
       next.gemini_model_id = normalizeOptionalString(input.gemini_model_id)
-    }
-
-    if ('gemini_fallback_model_id' in input) {
-      next.gemini_fallback_model_id = normalizeOptionalString(input.gemini_fallback_model_id)
     }
 
     if ('pexels_api_key' in input) {

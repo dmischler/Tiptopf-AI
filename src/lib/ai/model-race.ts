@@ -195,7 +195,7 @@ export function cooldownForFailure(f: RaceFailure): number {
     msg.includes("no longer available") ||
     msg.includes("is not supported")
   ) {
-    return 60 * 60_000;
+    return 24 * 60 * 60_000; // retired / unavailable models stay out of the way for a day
   }
   if (status === 429 || msg.includes("quota") || msg.includes("rate limit") || msg.includes("resource_exhausted") || msg.includes("resource exhausted")) {
     return 2 * 60_000;

@@ -11,10 +11,13 @@ import { Label } from '@/components/ui/label'
 import {
   DEFAULT_BASE_URL,
   DEFAULT_GEMINI_BASE_URL,
-  DEFAULT_GEMINI_FALLBACK_MODEL_ID,
-  DEFAULT_GEMINI_MODEL_ID,
   DEFAULT_MODEL_ID,
 } from '@/lib/ai/client'
+import {
+  DEFAULT_GEMINI_MODEL_ID,
+  SELECTABLE_GEMINI_MODELS,
+  resolveGeminiModelId,
+} from '@/lib/ai/models'
 import type { AppSettings } from '@/types'
 
 type SecretName = 'opencode_api_key' | 'gemini_api_key' | 'pexels_api_key'
@@ -139,27 +142,24 @@ export function SettingsForm({ settings, hasSecrets }: SettingsFormProps) {
             className="bg-background/70"
           />
         </div>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="gemini_model_id">Gemini Modell</Label>
-            <Input
-              id="gemini_model_id"
-              name="gemini_model_id"
-              defaultValue={settings.gemini_model_id ?? ''}
-              placeholder={DEFAULT_GEMINI_MODEL_ID}
-              className="bg-background/70"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="gemini_fallback_model_id">Gemini Fallback-Modell</Label>
-            <Input
-              id="gemini_fallback_model_id"
-              name="gemini_fallback_model_id"
-              defaultValue={settings.gemini_fallback_model_id ?? ''}
-              placeholder={DEFAULT_GEMINI_FALLBACK_MODEL_ID}
-              className="bg-background/70"
-            />
-          </div>
+        <div className="space-y-2">
+          <Label htmlFor="gemini_model_id">Extraktionsmodell</Label>
+          <select
+            id="gemini_model_id"
+            name="gemini_model_id"
+            defaultValue={resolveGeminiModelId(settings.gemini_model_id)}
+            className="h-9 w-full rounded-lg border border-border bg-background/70 px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+          >
+            {SELECTABLE_GEMINI_MODELS.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.label}
+                {model.id === DEFAULT_GEMINI_MODEL_ID ? ' (Standard)' : ''}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-muted-foreground">
+            Wird zuerst für die Erkennung von Rezeptfotos und Webseiten verwendet. Andere Modelle dienen als Fallback.
+          </p>
         </div>
       </section>
 

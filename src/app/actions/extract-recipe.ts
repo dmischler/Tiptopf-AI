@@ -274,8 +274,7 @@ export async function extractFromUrlAction(url: string): Promise<ExtractUrlActio
           bundle,
           settings.gemini_api_key,
           settings.gemini_base_url ?? undefined,
-          settings.gemini_model_id ?? undefined,
-          settings.gemini_fallback_model_id ?? undefined
+          settings.gemini_model_id ?? undefined
         )
       } catch (err) {
         console.error('extractRecipeFromTextWithGemini error:', formatSafeError(err))
@@ -349,8 +348,7 @@ export async function extractFromImageAction(imageDataUrl: string): Promise<Extr
       parsedImage,
       settings.gemini_api_key,
       settings.gemini_base_url ?? undefined,
-      settings.gemini_model_id ?? undefined,
-      settings.gemini_fallback_model_id ?? undefined
+      settings.gemini_model_id ?? undefined
     )
 
     return {

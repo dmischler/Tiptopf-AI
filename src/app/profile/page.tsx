@@ -31,7 +31,6 @@ export default async function ProfilePage() {
           opencode_model_id: settings.opencode_model_id,
           gemini_base_url: settings.gemini_base_url,
           gemini_model_id: settings.gemini_model_id,
-          gemini_fallback_model_id: settings.gemini_fallback_model_id,
         }}
         hasSecrets={{
           opencode_api_key: Boolean(settings.opencode_api_key),
