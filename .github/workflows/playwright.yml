@@ -15,11 +15,13 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
-        node-version: lts/*
+        # Pin Node 22: lts/* now resolves to Node 26, and Playwright < 1.60 hangs
+        # forever while extracting the browser zip on newer Node versions.
+        node-version: 22
     - name: Install dependencies
       run: npm ci
     - name: Install Playwright Browsers
-      run: npx playwright install --with-deps
+      run: npx playwright install --with-deps chromium
     - name: Run Playwright tests
       run: npx playwright test
     - uses: actions/upload-artifact@v4
