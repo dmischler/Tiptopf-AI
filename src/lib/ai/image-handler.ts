@@ -3,9 +3,9 @@ import { NoObjectGeneratedError, type LanguageModel } from 'ai'
 import { z } from 'zod'
 
 import {
+  buildGeminiModelChain,
+  markGeminiModelUnavailable,
   resolveGeminiBaseUrl,
-  resolveGeminiFallbackModelId,
-  resolveGeminiModelId,
 } from '@/lib/ai/client'
 import { runStructuredExtraction } from '@/lib/ai/extractor'
 import {
@@ -113,18 +113,11 @@ export async function extractRecipeFromImage(
   }
 
   const google = createGoogleGenerativeAI(googleOptions)
-  const primaryModel = resolveGeminiModelId(geminiModelId)
-  const fallbackModel = resolveGeminiFallbackModelId(geminiFallbackModelId)
-
-  // Last-resort if the user's primary and fallback Gemini IDs are unavailable (retired/renamed).
-  // gemini-2.0-flash was shut down on 2026-06-01; gemini-3.5-flash-lite is its current stable replacement.
-  const hardcodedFallbacks = ['gemini-3.5-flash-lite']
-
-  const modelsToTry = [
-    primaryModel,
-    ...(fallbackModel !== primaryModel ? [fallbackModel] : []),
-    ...hardcodedFallbacks.filter((modelName) => modelName !== primaryModel && modelName !== fallbackModel),
-  ]
+  // Configured primary, configured fallback, then built-in fallbacks. Saved
+  // model ids that Google retired (e.g. gemini-2.5-flash-lite) are skipped here
+  // at runtime without touching the stored settings.
+  const modelsToTry = buildGeminiModelChain(geminiModelId, geminiFallbackModelId)
+  const primaryModel = modelsToTry[0]
 
   let lastAttemptedModel = primaryModel
   let lastError: unknown
@@ -151,6 +144,9 @@ export async function extractRecipeFromImage(
         '(' + lastClassified.kind + (lastClassified.statusCode ? ' ' + lastClassified.statusCode : '') + ')',
         formatSafeError(err)
       )
+      if (lastClassified.kind === 'model_unavailable') {
+        markGeminiModelUnavailable(modelName)
+      }
       if (lastClassified.keyLevel) {
         // The key/project itself is refused; other models with the same key fail the same way.
         break

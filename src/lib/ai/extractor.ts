@@ -12,8 +12,8 @@ import {
   resolveAiBaseUrl,
   resolveAiModelId,
   resolveGeminiBaseUrl,
-  resolveGeminiFallbackModelId,
-  resolveGeminiModelId,
+  buildGeminiModelChain,
+  markGeminiModelUnavailable,
 } from '@/lib/ai/client'
 import { URL_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import {
@@ -178,9 +178,7 @@ export async function extractRecipeFromTextWithGemini(
   }
 
   const google = createGoogleGenerativeAI(googleOptions)
-  const primaryModel = resolveGeminiModelId(modelId)
-  const fallbackModel = resolveGeminiFallbackModelId(fallbackModelId)
-  const modelsToTry = [primaryModel, ...(fallbackModel !== primaryModel ? [fallbackModel] : [])]
+  const modelsToTry = buildGeminiModelChain(modelId, fallbackModelId)
 
   let lastError: unknown
   for (const name of modelsToTry) {
@@ -200,6 +198,9 @@ export async function extractRecipeFromTextWithGemini(
         '(' + classified.kind + (classified.statusCode ? ' ' + classified.statusCode : '') + ')',
         formatSafeError(err)
       )
+      if (classified.kind === 'model_unavailable') {
+        markGeminiModelUnavailable(name)
+      }
       if (classified.keyLevel) {
         break
       }
