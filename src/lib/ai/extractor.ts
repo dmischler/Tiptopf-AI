@@ -1,5 +1,4 @@
 import {
-  APICallError,
   generateObject,
   NoObjectGeneratedError,
   type LanguageModel,
@@ -17,6 +16,11 @@ import {
   resolveGeminiModelId,
 } from '@/lib/ai/client'
 import { URL_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
+import {
+  classifyProviderError,
+  providerErrorMessage,
+  type AiProvider,
+} from '@/lib/ai/provider-errors'
 import { aiRecipeSchema, toParsedRecipe, type AiRecipe } from '@/lib/ai/recipe-schema'
 import { formatSafeError } from '@/lib/safe-error'
 import type { ParsedRecipe } from '@/types'
@@ -61,68 +65,32 @@ export function isOpenCodeFreeTierRestriction(err: unknown): boolean {
   )
 }
 
-function mapOpenCodeError(err: unknown): Error {
-  if (isOpenCodeFreeTierRestriction(err)) {
-    return new Error(
-      'OpenCode Free-Tier funktioniert nur in OpenCode selbst. Bitte OpenCode Go im Profil einrichten oder Gemini für URL-Erkennung nutzen.'
-    )
-  }
-
-  if (APICallError.isInstance(err)) {
-    if (err.statusCode === 401 || err.statusCode === 403) {
-      return new Error('OpenCode API-Key ungültig. Bitte im Profil prüfen.')
-    }
-    if (err.statusCode === 429) {
-      return new Error('OpenCode-Kontingent erschöpft. Bitte später erneut versuchen.')
-    }
-  }
-
-  const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
-  if (
-    message.includes('unauthorized') ||
-    message.includes('invalid api key') ||
-    message.includes('api key not valid') ||
-    /\b401\b/.test(message)
-  ) {
-    return new Error('OpenCode API-Key ungültig. Bitte im Profil prüfen.')
-  }
-  if (message.includes('quota') || message.includes('rate limit') || message.includes('resource exhausted')) {
-    return new Error('OpenCode-Kontingent erschöpft. Bitte später erneut versuchen.')
-  }
+function mapProviderError(provider: AiProvider, err: unknown, parseFailureMessage: string): Error {
   if (NoObjectGeneratedError.isInstance(err) || err instanceof z.ZodError) {
-    return new Error('Rezept konnte nicht aus der Seite erkannt werden. Bitte versuche eine andere URL.')
+    return new Error(parseFailureMessage)
   }
 
-  return new Error('AI-Extraktion fehlgeschlagen.')
+  const classified = classifyProviderError(provider, err)
+  if (classified.kind === 'other') {
+    return new Error(provider === 'opencode' ? 'AI-Extraktion fehlgeschlagen.' : 'Gemini-Extraktion fehlgeschlagen.')
+  }
+  return new Error(providerErrorMessage(classified))
+}
+
+function mapOpenCodeError(err: unknown): Error {
+  return mapProviderError(
+    'opencode',
+    err,
+    'Rezept konnte nicht aus der Seite erkannt werden. Bitte versuche eine andere URL.'
+  )
 }
 
 function mapGeminiTextError(err: unknown): Error {
-  if (APICallError.isInstance(err)) {
-    if (err.statusCode === 401 || err.statusCode === 403) {
-      return new Error('Gemini API-Key ungültig. Bitte im Profil prüfen.')
-    }
-    if (err.statusCode === 429) {
-      return new Error('Gemini-Kontingent erschöpft. Bitte später erneut versuchen.')
-    }
-  }
-
-  const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
-  if (
-    message.includes('unauthorized') ||
-    message.includes('invalid api key') ||
-    message.includes('api key not valid') ||
-    /\b401\b/.test(message)
-  ) {
-    return new Error('Gemini API-Key ungültig. Bitte im Profil prüfen.')
-  }
-  if (message.includes('quota') || message.includes('rate limit') || message.includes('resource exhausted')) {
-    return new Error('Gemini-Kontingent erschöpft. Bitte später erneut versuchen.')
-  }
-  if (NoObjectGeneratedError.isInstance(err) || err instanceof z.ZodError) {
-    return new Error('Rezept konnte nicht aus der Seite erkannt werden. Bitte versuche eine andere URL.')
-  }
-
-  return new Error('Gemini-Extraktion fehlgeschlagen.')
+  return mapProviderError(
+    'gemini',
+    err,
+    'Rezept konnte nicht aus der Seite erkannt werden. Bitte versuche eine andere URL.'
+  )
 }
 
 export async function runStructuredExtraction(input: StructuredExtractionInput): Promise<AiRecipe> {
@@ -225,7 +193,16 @@ export async function extractRecipeFromTextWithGemini(
       return toParsedRecipe(parsed, 'url')
     } catch (err) {
       lastError = err
-      console.error('Gemini URL extraction failed:', name, formatSafeError(err))
+      const classified = classifyProviderError('gemini', err)
+      console.error(
+        'Gemini URL extraction failed:',
+        name,
+        '(' + classified.kind + (classified.statusCode ? ' ' + classified.statusCode : '') + ')',
+        formatSafeError(err)
+      )
+      if (classified.keyLevel) {
+        break
+      }
     }
   }
 

@@ -170,8 +170,17 @@ export function AddRecipeModal({
     setStreamText('Rezeptbild wird analysiert...')
 
     try {
-      const recipe = await extractFromImageAction(imageBase64)
+      const result = await extractFromImageAction(imageBase64)
       if (gen !== extractGenRef.current) return
+
+      if (!result.ok) {
+        setProgressStage('error')
+        toast.error(result.error)
+        setPhase('input')
+        return
+      }
+
+      const recipe = result.recipe
 
       setProgressStage('structuring')
       setStreamText('Zutaten und Anleitung werden strukturiert...')

@@ -325,27 +325,46 @@ export async function extractFromUrlAction(url: string): Promise<ExtractUrlActio
   }
 }
 
-export async function extractFromImageAction(imageDataUrl: string) {
-  await assertAccess()
-  assertExtractRateLimit()
-  const settings = await getSettings()
-  if (!settings.gemini_api_key) {
-    throw new Error('Gemini API-Key fehlt. Bitte im Profil hinterlegen.')
-  }
+export type ExtractImageSuccess = ParsedRecipe & {
+  source_type: 'image'
+}
 
-  const parsedImage = parseExtractImageDataUrl(imageDataUrl)
-  await assertConfiguredAiBaseUrl(settings.gemini_base_url, (value) => resolveGeminiBaseUrl(value) ?? undefined)
+export type ExtractImageActionResult =
+  | { ok: true; recipe: ExtractImageSuccess }
+  | { ok: false; error: string }
 
-  const recipe = await extractRecipeFromImage(
-    parsedImage,
-    settings.gemini_api_key,
-    settings.gemini_base_url ?? undefined,
-    settings.gemini_model_id ?? undefined,
-    settings.gemini_fallback_model_id ?? undefined
-  )
+export async function extractFromImageAction(imageDataUrl: string): Promise<ExtractImageActionResult> {
+  try {
+    await assertAccess()
+    assertExtractRateLimit()
+    const settings = await getSettings()
+    if (!settings.gemini_api_key) {
+      return { ok: false, error: 'Gemini API-Key fehlt. Bitte im Profil hinterlegen.' }
+    }
 
-  return {
-    ...recipe,
-    source_type: 'image' as const,
+    const parsedImage = parseExtractImageDataUrl(imageDataUrl)
+    await assertConfiguredAiBaseUrl(settings.gemini_base_url, (value) => resolveGeminiBaseUrl(value) ?? undefined)
+
+    const recipe = await extractRecipeFromImage(
+      parsedImage,
+      settings.gemini_api_key,
+      settings.gemini_base_url ?? undefined,
+      settings.gemini_model_id ?? undefined,
+      settings.gemini_fallback_model_id ?? undefined
+    )
+
+    return {
+      ok: true,
+      recipe: {
+        ...recipe,
+        source_type: 'image' as const,
+      },
+    }
+  } catch (err) {
+    console.error('extractFromImageAction error:', formatSafeError(err))
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Extrahieren vom Bild fehlgeschlagen.',
+    }
   }
 }

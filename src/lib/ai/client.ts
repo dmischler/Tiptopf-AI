@@ -2,7 +2,7 @@ const LEGACY_BASE_URLS = new Set(['https://api.opencode.ai', 'https://api.openco
 export const DEFAULT_BASE_URL = 'https://opencode.ai/zen/v1'
 export const DEFAULT_MODEL_ID = 'big-pickle'
 export const DEFAULT_GEMINI_MODEL_ID = 'gemini-2.5-flash'
-export const DEFAULT_GEMINI_FALLBACK_MODEL_ID = 'gemini-2.0-flash'
+export const DEFAULT_GEMINI_FALLBACK_MODEL_ID = 'gemini-3.5-flash-lite'
 export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 
 export const TRUSTED_AI_HOSTS = new Set([

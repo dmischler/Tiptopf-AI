@@ -1,5 +1,5 @@
 import { createGoogleGenerativeAI, type GoogleLanguageModelOptions } from '@ai-sdk/google'
-import { APICallError, NoObjectGeneratedError, type LanguageModel } from 'ai'
+import { NoObjectGeneratedError, type LanguageModel } from 'ai'
 import { z } from 'zod'
 
 import {
@@ -8,6 +8,11 @@ import {
   resolveGeminiModelId,
 } from '@/lib/ai/client'
 import { runStructuredExtraction } from '@/lib/ai/extractor'
+import {
+  classifyProviderError,
+  providerErrorMessage,
+  type ClassifiedProviderError,
+} from '@/lib/ai/provider-errors'
 import { IMAGE_EXTRACTION_PROMPT } from '@/lib/ai/prompts'
 import { toParsedRecipe } from '@/lib/ai/recipe-schema'
 import { formatSafeError } from '@/lib/safe-error'
@@ -28,34 +33,9 @@ function parseDataUrl(dataUrl: string): { mimeType: string; bytes: Uint8Array } 
   }
 }
 
-function mapGeminiUserError(err: unknown): Error | null {
-  if (APICallError.isInstance(err)) {
-    if (err.statusCode === 401 || err.statusCode === 403) {
-      return new Error('Gemini API-Key ungültig. Bitte im Profil prüfen.')
-    }
-    if (err.statusCode === 429) {
-      return new Error('Gemini-Kontingent erschöpft. Bitte später erneut versuchen.')
-    }
-  }
 
+function mapSafetyFilterError(err: unknown): Error | null {
   const message = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase()
-  if (
-    message.includes('unauthorized') ||
-    message.includes('invalid api key') ||
-    message.includes('api key not valid') ||
-    /\b401\b/.test(message)
-  ) {
-    return new Error('Gemini API-Key ungültig. Bitte im Profil prüfen.')
-  }
-  if (
-    message.includes('quota') ||
-    message.includes('rate limit') ||
-    message.includes('resource exhausted') ||
-    /\b429\b/.test(message)
-  ) {
-    return new Error('Gemini-Kontingent erschöpft. Bitte später erneut versuchen.')
-  }
-
   const finishReason = NoObjectGeneratedError.isInstance(err) ? err.finishReason : undefined
   if (
     finishReason === 'content-filter' ||
@@ -67,7 +47,6 @@ function mapGeminiUserError(err: unknown): Error | null {
       'Das Bild wurde von der Google-Sicherheitsfilterung blockiert. Bitte versuche ein anderes Foto.'
     )
   }
-
   return null
 }
 
@@ -138,7 +117,8 @@ export async function extractRecipeFromImage(
   const fallbackModel = resolveGeminiFallbackModelId(geminiFallbackModelId)
 
   // Last-resort if the user's primary and fallback Gemini IDs are unavailable (retired/renamed).
-  const hardcodedFallbacks = ['gemini-2.0-flash']
+  // gemini-2.0-flash was shut down on 2026-06-01; gemini-3.5-flash-lite is its current stable replacement.
+  const hardcodedFallbacks = ['gemini-3.5-flash-lite']
 
   const modelsToTry = [
     primaryModel,
@@ -148,6 +128,7 @@ export async function extractRecipeFromImage(
 
   let lastAttemptedModel = primaryModel
   let lastError: unknown
+  let lastClassified: ClassifiedProviderError | null = null
 
   for (const modelName of modelsToTry) {
     lastAttemptedModel = modelName
@@ -158,23 +139,40 @@ export async function extractRecipeFromImage(
         image_url: null,
       }
     } catch (err) {
-      const mapped = mapGeminiUserError(err)
-      if (mapped) {
-        throw mapped
+      const safetyError = mapSafetyFilterError(err)
+      if (safetyError) {
+        throw safetyError
       }
       lastError = err
-      console.error('AI image extraction - Gemini model failed:', modelName, formatSafeError(err))
+      lastClassified = classifyProviderError('gemini', err)
+      console.error(
+        'AI image extraction - Gemini model failed:',
+        modelName,
+        '(' + lastClassified.kind + (lastClassified.statusCode ? ' ' + lastClassified.statusCode : '') + ')',
+        formatSafeError(err)
+      )
+      if (lastClassified.keyLevel) {
+        // The key/project itself is refused; other models with the same key fail the same way.
+        break
+      }
     }
   }
 
-  const modelHint = lastAttemptedModel ? ` (letzter Versuch: ${lastAttemptedModel})` : ''
   if (lastError instanceof z.ZodError || NoObjectGeneratedError.isInstance(lastError)) {
     throw new Error(
       'Rezept konnte nicht vollständig erkannt werden. Bitte versuche es mit einem anderen Foto.'
     )
   }
 
+  if (
+    lastClassified &&
+    ['access_denied', 'invalid_key', 'quota', 'model_unavailable'].includes(lastClassified.kind)
+  ) {
+    throw new Error(providerErrorMessage(lastClassified))
+  }
+
+  const modelHint = lastAttemptedModel ? ' (letzter Versuch: ' + lastAttemptedModel + ')' : ''
   throw new Error(
-    `Keine Antwort von Gemini erhalten${modelHint}. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-2.0-flash oder gemini-2.5-flash).`
+    'Keine Antwort von Gemini erhalten' + modelHint + '. Überprüfe API-Key und Modell-Einstellungen im Profil (z. B. gemini-3.5-flash-lite).'
   )
 }
